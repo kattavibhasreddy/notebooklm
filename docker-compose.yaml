@@ -46,11 +46,11 @@ services:
   # 3. vLLM Model Server (The "Brain")
   vllm:
     build:
-      context: ./vllm # Look for a Dockerfile in the './vllm' directory
+      context: ./vllm # Tells Docker to build from the './vllm' folder
       dockerfile: Dockerfile
     container_name: vllm_server
     restart: always
-    command: >
+    command: > # Using '>' allows for a multi-line command
       python -m vllm.entrypoints.openai.api_server
       --model /models/Llama-3-8B-Instruct-4bit
       --host 0.0.0.0
@@ -58,16 +58,18 @@ services:
       --gpu-memory-utilization 0.95
       --max-model-len 4096
       --dtype half
+      --quantization gptq  # <-- This is the merged-in, correct flag
     volumes:
-      # Mount your local model directory into the container, read-only
+      # Mount your local models folder into the container (read-only)
       - ./models:/models:ro
     ports:
-      # Map host port 8001 to container port 8000 (to avoid conflict with Chroma's 8000)
+      # Map host port 8001 to container port 8000
+      # (We use 8001 to avoid conflicting with Chroma's 8000)
       - "8001:8000"
     networks:
-      - ai_research_net
+      - ai_research_net # Connect to your custom network
     deploy:
-      # This is the magic key to unlock your NVIDIA GPU
+      # This is the GPU access key
       resources:
         reservations:
           devices:
