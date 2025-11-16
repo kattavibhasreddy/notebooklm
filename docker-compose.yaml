@@ -1,0 +1,138 @@
+# Use version 3.8 or higher for deploy/gpu features
+version: "3.8"
+
+services:
+  # 1. PostgreSQL Relational Database
+  postgres:
+    image: postgres:15
+    container_name: postgres_db
+    restart: always
+    environment:
+      # These variables are automatically used by the postgres image to initialize the DB
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB}
+    volumes:
+      - pgdata:/var/lib/postgresql/data # Use a named volume for data persistence
+    ports:
+      - "5432:5432" # Expose to host for debugging (e.g., DBeaver)
+    networks:
+      - ai_research_net
+    healthcheck:
+      # Test to see if Postgres is ready to accept connections
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # 2. ChromaDB Vector Database
+  chroma:
+    image: chromadb/chroma
+    container_name: chroma_db
+    restart: always
+    volumes:
+      - chromadata:/chroma/.chroma/index # Use a named volume for persistence
+    ports:
+      - "8000:8000" # Expose to host for debugging
+    networks:
+      - ai_research_net
+    healthcheck:
+      # Test to see if Chroma's API is alive
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/heartbeat"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+
+  # 3. vLLM Model Server (The "Brain")
+  vllm:
+    build:
+      context: ./vllm # Look for a Dockerfile in the './vllm' directory
+      dockerfile: Dockerfile
+    container_name: vllm_server
+    restart: always
+    command: >
+      python -m vllm.entrypoints.openai.api_server
+      --model /models/Llama-3-8B-Instruct-4bit
+      --host 0.0.0.0
+      --port 8000
+      --gpu-memory-utilization 0.95
+      --max-model-len 4096
+      --dtype half
+    volumes:
+      # Mount your local model directory into the container, read-only
+      - ./models:/models:ro
+    ports:
+      # Map host port 8001 to container port 8000 (to avoid conflict with Chroma's 8000)
+      - "8001:8000"
+    networks:
+      - ai_research_net
+    deploy:
+      # This is the magic key to unlock your NVIDIA GPU
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  # 4. FastAPI Backend (The "Logic")
+  backend:
+    build:
+      context: ./backend # Look for a Dockerfile in the './backend' directory
+    container_name: fast_api_backend
+    restart: always
+    depends_on:
+      # Wait for the databases to be healthy before starting
+      postgres:
+        condition: service_healthy
+      chroma:
+        condition: service_healthy
+      # Wait for vLLM to start (a healthcheck is harder, so we wait for start)
+      vllm:
+        condition: service_started
+    env_file:
+      - ./.env # Load all environment variables from the .env file
+    volumes:
+      # Mount local code for hot-reloading during development
+      - ./backend:/app
+    ports:
+      # Map host port 8002 to container port 8080 (assuming you run uvicorn on 8080)
+      - "8002:8080"
+    networks:
+      - ai_research_net
+    deploy:
+      # Also grant GPU access for embedding and reranking models
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  # 5. Next.js Frontend (The "UI")
+  frontend:
+    build:
+      context: ./frontend # Look for a Dockerfile in the './frontend' directory
+    container_name: next_js_frontend
+    restart: always
+    depends_on:
+      - backend # Don't start until the backend is available
+    ports:
+      - "3000:3000" # Standard Next.js port
+    volumes:
+      # Mount local code, but exclude node_modules to use the container's version
+      - ./frontend:/app
+      - /app/node_modules
+      - /app/.next
+    networks:
+      - ai_research_net
+
+# Define the named volumes we referenced above
+volumes:
+  pgdata:
+  chromadata:
+
+# Define the custom network
+networks:
+  ai_research_net:
+    driver: bridge
